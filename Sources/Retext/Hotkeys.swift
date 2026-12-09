@@ -34,6 +34,8 @@ enum Hotkeys {
     /// The bar shortcut's modifiers as Carbon bits (⌥ by default).
     private static var fallbackModifiers = UInt32(optionKey)
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.hapd.retext", category: "hotkeys")
+    /// When the bar shortcut last fired (system uptime), from the tap or the hotkey.
+    private static var lastBarFire: TimeInterval = -1
     private static let digits = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
 
     /// Mirrors the settings the tap reads; called at launch and on every settings change.
@@ -84,17 +86,19 @@ enum Hotkeys {
         }, userInfo: nil) else { return false }
         self.tap = tap
         CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
-        unregisterFallback()
         return true
     }
 
-    // MARK: Fallback without Accessibility
+    // MARK: Fallback hotkey
 
-    /// Until the tap runs (it needs Accessibility), the bar shortcut would reach the front app (⌥Space types a no-break
-    /// space over the selection). A Carbon hotkey, which needs no Accessibility, takes it meanwhile and runs `onPress`.
-    /// Never in a demo; ends when `start()` succeeds; follows shortcut changes through `configure`.
+    /// Whenever the tap doesn't take the bar shortcut, it would reach the front app (⌥Space types a no-break space over
+    /// the selection): before the tap runs (it needs Accessibility), when macOS lets a key past a running tap (it does
+    /// that when the tap doesn't answer in time, as while Retext is busy), and under Secure Event Input, which hides keys
+    /// from taps. A Carbon hotkey, which needs no Accessibility, stays registered and catches those presses: `onPress`
+    /// without Accessibility, the bar with it. `fireBar` makes a press both paths see fire once. Never in a demo; follows
+    /// shortcut changes through `configure`.
     static func startFallback(onPress: @escaping @MainActor () -> Void) {
-        guard !AppWindows.isDemo, tap == nil else { return }
+        guard !AppWindows.isDemo else { return }
         fallback = onPress
         registerFallback()
     }
@@ -105,9 +109,9 @@ enum Hotkeys {
         return pairs.reduce(into: UInt32(0)) { if modifiers.contains($1.0) { $0 |= UInt32($1.1) } }
     }
 
-    /// Registers the current bar shortcut as the fallback hotkey, replacing an older one; nothing once the tap runs.
+    /// Registers the current bar shortcut as the fallback hotkey, replacing an older one.
     private static func registerFallback() {
-        guard fallback != nil, tap == nil, !paused, !AppWindows.isDemo else { return }
+        guard fallback != nil, !paused, !AppWindows.isDemo else { return }
         let shortcut = (key: UInt32(menuKey), modifiers: fallbackModifiers)
         if let current = fallbackShortcut, current == shortcut { return }
         unregisterFallback()
@@ -139,8 +143,10 @@ enum Hotkeys {
             // The application event target delivers on the main thread.
             // Retext registers no other Carbon hotkey; any press it doesn't act on is passed on.
             MainActor.assumeIsolated {
-                guard !Hotkeys.paused, Hotkeys.tap == nil, let fallback = Hotkeys.fallback else { return OSStatus(eventNotHandledErr) }
-                DispatchQueue.main.async(execute: fallback)
+                guard !Hotkeys.paused, let fallback = Hotkeys.fallback else { return OSStatus(eventNotHandledErr) }
+                // The bar needs Accessibility to read the selection; without it (not granted yet, or revoked while
+                // running) About says how to grant it.
+                Hotkeys.fireBar(Hotkeys.tap != nil && AXIsProcessTrusted() ? (Hotkeys.menu ?? fallback) : fallback)
                 return noErr
             }
         }, 1, &type, nil, nil)
@@ -161,10 +167,12 @@ enum Hotkeys {
             DispatchQueue.main.async(execute: undo)
             return true
         }
-        let fire: (@MainActor () -> Void)?
         if key == menuKey, modifiers == menuModifiers {
-            fire = menu
-        } else if modifiers == .maskAlternate, let index = digits.firstIndex(of: key), index < actionCount,
+            if !autorepeat, let menu { fireBar(menu) }
+            return true
+        }
+        let fire: (@MainActor () -> Void)?
+        if modifiers == .maskAlternate, let index = digits.firstIndex(of: key), index < actionCount,
                   frontmostHasSelection(), let action {
             fire = { action(index) }
         } else {
@@ -173,6 +181,15 @@ enum Hotkeys {
         guard let fire else { return false }
         if !autorepeat { DispatchQueue.main.async(execute: fire) }
         return true
+    }
+
+    /// A press the tap answered too late (macOS passed it on, and the hotkey caught it) can still reach the tap's callback:
+    /// within 0.3 s of the last fire, the second one is dropped. Both callers still swallow the key.
+    private static func fireBar(_ run: @escaping @MainActor () -> Void) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastBarFire > 0.3 else { return }
+        lastBarFire = now
+        DispatchQueue.main.async(execute: run)
     }
 
     /// Non-empty AXSelectedText in the frontmost app's focused element. Short AX timeouts keep the tap from stalling.

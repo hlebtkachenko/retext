@@ -12,6 +12,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 - Text typed into the bar's instruction field ran past its capsule, hiding the end of the text and the cursor.
+- ⌥Space could type a space over the selection when Retext was busy for a moment: the shortcut now has a second catcher behind the main one, which opens the bar instead.
 
 ## [1.5.0] - 2026-11-22
 
