@@ -2,7 +2,7 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.6.0] - 2026-12-09
 
 ### Added
 - Settings → General → Relaunch Retext: checks for updates, then quits and opens Retext again.
@@ -139,6 +139,7 @@ First public release.
 - Settings for the bar shortcut (⌥Space or ⌃⌥Space), open at login, history, Electron app support and the Claude Code path.
 - Clear error messages when Claude Code is missing, not logged in, rate-limited or doesn't know a model.
 
+[1.6.0]: https://github.com/hlebtkachenko/retext/releases/tag/v1.6.0
 [1.5.0]: https://github.com/hlebtkachenko/retext/releases/tag/v1.5.0
 [1.4.0]: https://github.com/hlebtkachenko/retext/releases/tag/v1.4.0
 [1.3.0]: https://github.com/hlebtkachenko/retext/releases/tag/v1.3.0
