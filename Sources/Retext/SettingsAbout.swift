@@ -2,12 +2,13 @@ import AppKit
 import RetextCore
 import SwiftUI
 
-/// This build's version, from Info.plist; nil in a `swift build` binary.
+/// This build's version, from Info.plist; nil in a `swift build` binary. "Version 1.6.0" for a build of the release tag,
+/// "Version 1.6.0 (dev e48d3e9)" for any other `build.sh` build (`RetextDevBuild`, the commit; + for uncommitted changes).
 enum AppVersion {
     static let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
     static let full: String = {
         guard let short else { return "Development build" }
-        return (Bundle.main.infoDictionary?["CFBundleVersion"] as? String).map { "Version \(short) (\($0))" } ?? "Version \(short)"
+        return (Bundle.main.infoDictionary?["RetextDevBuild"] as? String).map { "Version \(short) (dev \($0))" } ?? "Version \(short)"
     }()
 }
 

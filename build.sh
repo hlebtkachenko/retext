@@ -24,6 +24,15 @@ app=build.noindex/Retext.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/Retext "$app/Contents/MacOS/Retext"
 cp Info.plist "$app/Contents/Info.plist"
+# A build of the release tag (v<version>, no local changes) shows just its version in Settings → About. Any other build
+# also shows its commit (+ for uncommitted changes) as RetextDevBuild, so a local build can't pass for the release.
+version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
+if head=$(git rev-parse HEAD 2>/dev/null); then
+    changed=$(git diff --quiet HEAD 2>/dev/null || echo +)
+    if [[ "$(git rev-parse -q --verify "refs/tags/v$version^{commit}" 2>/dev/null)" != "$head" || -n "$changed" ]]; then
+        /usr/libexec/PlistBuddy -c "Add :RetextDevBuild string ${head:0:7}$changed" "$app/Contents/Info.plist"
+    fi
+fi
 cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 # The Liquid Glass icon: compile the Icon Composer document into a fresh directory, so a stale Assets.car can't ship.
 icon=$(mktemp -d "${TMPDIR:-/tmp}/retext-icon.XXXXXX")

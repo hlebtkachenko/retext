@@ -8,6 +8,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Settings → General → Relaunch Retext: checks for updates, then quits and opens Retext again.
 
 ### Changed
+- Settings → About shows just the version for a build of a release tag; any other build shows "(dev <commit>)" after it instead of the build number.
 - The bar's instruction field: past 40 characters it grows, animated, to the whole first line, with a clear button at its end, and the actions and level move to a second line below it. An action never gets highlighted just because the bar moved under a still pointer (opening, or folding back after Clear).
 
 ### Fixed
