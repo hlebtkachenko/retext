@@ -8,10 +8,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Settings → General → Relaunch Retext: checks for updates, then quits and opens Retext again.
 
 ### Changed
-- The bar's instruction field: past 40 characters it takes the whole first line and the actions and level move to a second line below it.
+- The bar's instruction field: past 40 characters it grows, animated, to the whole first line and the actions and level move to a second line below it.
 
 ### Fixed
-- Text typed into the bar's instruction field ran past its capsule, hiding the end of the text and the cursor.
+- Text typed into the bar's instruction field ran to the edge of its capsule and was cut there, hiding the end of the text and the cursor: the text now scrolls inside a clipped area 8 pt inside the capsule, like a search field.
 - ⌥Space could type a space over the selection when Retext was busy for a moment: the shortcut now has a second catcher behind the main one, which opens the bar instead.
 
 ## [1.5.0] - 2026-11-22

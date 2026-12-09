@@ -30,11 +30,12 @@ final class PopupModel: ObservableObject {
     var isWide: Bool { instruction.count > Self.wideAfter }
 }
 
-/// AppKit text field: it takes first responder reliably inside the non-activating panel.
+/// AppKit text field: it takes first responder reliably inside the non-activating panel. Hosted in `FieldBox`, which
+/// clips it to the text area inside the field's capsule.
 struct InstructionField: NSViewRepresentable {
     @ObservedObject var model: PopupModel
 
-    func makeNSView(context: Context) -> NSTextField {
+    func makeNSView(context: Context) -> FieldBox {
         let field = CaretField()
         field.isBordered = false
         field.drawsBackground = false
@@ -45,18 +46,18 @@ struct InstructionField: NSViewRepresentable {
         field.cell?.wraps = false
         field.delegate = context.coordinator
         model.field = field
-        return field
+        return FieldBox(field)
     }
 
-    func updateNSView(_ field: NSTextField, context: Context) {
-        if field.stringValue != model.instruction { field.stringValue = model.instruction }
+    func updateNSView(_ box: FieldBox, context: Context) {
+        if box.field.stringValue != model.instruction { box.field.stringValue = model.instruction }
     }
 
-    /// The offered width, never the text's: NSTextField's intrinsic width grows with its text and would push the field
+    /// The offered size, never the text's: NSTextField's intrinsic width grows with its text and would push the field
     /// (and its cursor) past the capsule. A long instruction scrolls inside the field instead.
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView box: FieldBox, context: Context) -> CGSize? {
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 0
-        return CGSize(width: width, height: nsView.intrinsicContentSize.height)
+        return CGSize(width: width, height: proposal.height ?? box.field.intrinsicContentSize.height)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
@@ -68,6 +69,31 @@ struct InstructionField: NSViewRepresentable {
             guard let field = note.object as? NSTextField else { return }
             MainActor.assumeIsolated { model.instruction = field.stringValue }
         }
+    }
+}
+
+/// The text area inside the field's capsule (the capsule minus its 8 pt padding). It clips, like a search field: AppKit's
+/// editing area overhangs an NSTextField by a few points, so without the clip, scrolled text and the cursor ran onto the
+/// capsule's rounded ends.
+final class FieldBox: NSView {
+    let field: NSTextField
+
+    init(_ field: NSTextField) {
+        self.field = field
+        super.init(frame: .zero)
+        clipsToBounds = true
+        addSubview(field)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    /// 2 pt left: the editing area overhangs the field by 2.5 pt on the left and 1.5 pt on the right, so the shift keeps
+    /// the right end, where the cursor sits while typing, inside the box.
+    override func layout() {
+        super.layout()
+        let height = field.intrinsicContentSize.height
+        let frame = NSRect(x: -2, y: ((bounds.height - height) / 2).rounded(), width: bounds.width, height: height)
+        if field.frame != frame { field.frame = frame }
     }
 }
 
@@ -100,21 +126,21 @@ struct PopupView: View {
                 case .preview(let segments): preview(segments)
                 }
             }
-            .glassEffect(.regular, in: isPreview ? AnyShape(RoundedRectangle(cornerRadius: 18))
-                          : isTwoLine ? AnyShape(RoundedRectangle(cornerRadius: 16)) : AnyShape(Capsule()))
+            // 16 is a capsule at the bar's 32 pt height, so one shape grows smoothly into the two-line bar.
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: isPreview ? 18 : 16))
             .glassEffectID("pill", in: glass)
         }
         .font(.body)
         .padding(PopupController.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.above ? .bottomLeading : .topLeading)
         .animation(.smooth(duration: 0.25), value: model.phase)
+        // The field grows to the whole first line and the actions slide down to the second.
+        .animation(.smooth(duration: 0.4), value: model.isWide)
     }
 
     private var isPreview: Bool {
         if case .preview = model.phase { true } else { false }
     }
-
-    private var isTwoLine: Bool { model.phase == .menu && model.isWide }
 
     /// The result with added words highlighted and removed ones struck through; scrolls past `maxHeight`.
     private func preview(_ segments: [TextDiff.Segment]) -> some View {
@@ -186,7 +212,12 @@ struct PopupView: View {
                 // minWidth: with few or no actions, the two-line field is never narrower than the one-line one.
                 .frame(minWidth: wide ? 104 : nil, maxWidth: wide ? .infinity : nil)
                 .background(Capsule().fill(Color.primary.opacity(model.selected == nil ? 0.08 : 0.04)))
+            // A new row per layout: the old one goes at once (no animation) and the new one slides into its line, so the
+            // field grows into empty space and the actions never cross it.
             HStack(spacing: 4) { actionButtons }
+                .id(wide)
+                .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: -10)).animation(.smooth(duration: 0.3).delay(0.1)),
+                                        removal: .opacity.animation(nil)))
         }
         .padding(4)
         // The ideal width: the actions line sets it and the wide field stretches to match.
@@ -310,10 +341,15 @@ final class PopupController {
             self.selection = selection
             model.actions = AppState.shared.settings.actions
             if let action, action >= model.actions.count { return }
-            model.selected = nil
-            model.instruction = ""
-            model.level = AppState.shared.settings.defaultLevel
-            model.phase = action.map { _ in .working("Working…") } ?? .menu
+            // Without animation: a bar left two-line by a long instruction would otherwise play the collapse as it reopens.
+            var reset = Transaction()
+            reset.disablesAnimations = true
+            withTransaction(reset) {
+                model.selected = nil
+                model.instruction = ""
+                model.level = AppState.shared.settings.defaultLevel
+                model.phase = action.map { _ in .working("Working…") } ?? .menu
+            }
             show(near: selection.rect)
             if let action { run(action) }
         }
@@ -322,8 +358,11 @@ final class PopupController {
     func demo(_ state: String) {
         model.actions = AppState.shared.settings.actions
         model.level = CommandLine.arguments.last.flatMap(Level.init(rawValue:)) ?? AppState.shared.settings.defaultLevel
-        // `--demo menu long`: an instruction long enough for the two-line bar.
-        if state == "menu", CommandLine.arguments.last == "long" { model.instruction = "Rewrite this as a short, friendly reply and keep the dates" }
+        // `--demo menu typing|long|expand`: an instruction being typed (wider than the field), one long enough for the
+        // two-line bar, or one that grows past 40 characters 2 s in, to show the switch.
+        let typed = state == "menu" ? ["typing": "make it shorter and friendlier but kee", "expand": "make it shorter and friendlier but kee",
+                                       "long": "Rewrite this as a short, friendly reply and keep the dates"][CommandLine.arguments.last ?? ""] : nil
+        if let typed { model.instruction = typed }
         model.phase = switch state {
         case "working": .working("Translating to Czech…")
         case "done": .done
@@ -336,6 +375,15 @@ final class PopupController {
         }
         let f = (NSScreen.main ?? NSScreen.screens.first)?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
         show(near: CGRect(x: f.midX - 200, y: f.height / 2 - 20, width: 400, height: 18))
+        // Edit the field as while typing (the cursor at the end, scrolled to it); a demo panel is never key, so no caret shows.
+        if typed != nil, let field = model.field, panel?.makeFirstResponder(field) == true, let editor = field.currentEditor() as? NSTextView {
+            editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+            // After the panel's first layout pass, which would reset the scroll.
+            DispatchQueue.main.async { editor.scrollRangeToVisible(editor.selectedRange()) }
+            if CommandLine.arguments.last == "expand" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { editor.insertText("p the dates please", replacementRange: editor.selectedRange()) }
+            }
+        }
         if let panel {  // screencapture -R rectangle (top-left origin) for screenshots
             let r = panel.frame
             print("capture \(Int(r.minX)),\(Int(f.maxY - r.maxY)),\(Int(r.width)),\(Int(r.height))")
