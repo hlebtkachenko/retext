@@ -30,12 +30,11 @@ final class PopupModel: ObservableObject {
     var isWide: Bool { instruction.count > Self.wideAfter }
 }
 
-/// AppKit text field: it takes first responder reliably inside the non-activating panel. Hosted in `FieldBox`, which
-/// clips it to the text area inside the field's capsule.
+/// AppKit text field: it takes first responder reliably inside the non-activating panel.
 struct InstructionField: NSViewRepresentable {
     @ObservedObject var model: PopupModel
 
-    func makeNSView(context: Context) -> FieldBox {
+    func makeNSView(context: Context) -> CaretField {
         let field = CaretField()
         field.isBordered = false
         field.drawsBackground = false
@@ -46,18 +45,18 @@ struct InstructionField: NSViewRepresentable {
         field.cell?.wraps = false
         field.delegate = context.coordinator
         model.field = field
-        return FieldBox(field)
+        return field
     }
 
-    func updateNSView(_ box: FieldBox, context: Context) {
-        if box.field.stringValue != model.instruction { box.field.stringValue = model.instruction }
+    func updateNSView(_ field: CaretField, context: Context) {
+        if field.stringValue != model.instruction { field.stringValue = model.instruction }
     }
 
-    /// The offered size, never the text's: NSTextField's intrinsic width grows with its text and would push the field
-    /// (and its cursor) past the capsule. A long instruction scrolls inside the field instead.
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView box: FieldBox, context: Context) -> CGSize? {
+    /// The offered width, never the text's: NSTextField's intrinsic width grows with its text and would push the field
+    /// (and its cursor) past the capsule. Its own height, so SwiftUI centres the line in the capsule.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView field: CaretField, context: Context) -> CGSize? {
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 0
-        return CGSize(width: width, height: proposal.height ?? box.field.intrinsicContentSize.height)
+        return CGSize(width: width, height: field.intrinsicContentSize.height)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
@@ -72,37 +71,42 @@ struct InstructionField: NSViewRepresentable {
     }
 }
 
-/// The text area inside the field's capsule (the capsule minus its 8 pt padding). It clips, like a search field: AppKit's
-/// editing area overhangs an NSTextField by a few points, so without the clip, scrolled text and the cursor ran onto the
-/// capsule's rounded ends.
-final class FieldBox: NSView {
-    let field: NSTextField
-
-    init(_ field: NSTextField) {
-        self.field = field
-        super.init(frame: .zero)
-        clipsToBounds = true
-        addSubview(field)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    /// 2 pt left: the editing area overhangs the field by 2.5 pt on the left and 1.5 pt on the right, so the shift keeps
-    /// the right end, where the cursor sits while typing, inside the box.
-    override func layout() {
-        super.layout()
-        let height = field.intrinsicContentSize.height
-        let frame = NSRect(x: -2, y: ((bounds.height - height) / 2).rounded(), width: bounds.width, height: height)
-        if field.frame != frame { field.frame = frame }
-    }
-}
-
-/// The field editor keeps the scroll offset of the old width when the bar resizes the field (the two-line switch, a long
-/// paste); this scrolls the cursor back into view.
+/// A text field that edits with its own TextKit 1 editor and keeps the cursor 2 pt inside its right edge.
+/// The window's shared TextKit 2 editor sizes itself to the text's width without the 2 pt the text starts at, so once
+/// the text scrolls, the end of the last letter and the cursor fall outside the editor and are not drawn. A SwiftUI
+/// TextField uses the same TextKit 2 editor and cuts the same way.
 final class CaretField: NSTextField {
+    private let editor: NSTextView = {
+        let editor = NSTextView(usingTextLayoutManager: false)
+        editor.isFieldEditor = true
+        return editor
+    }()
+
+    override class var cellClass: AnyClass? {
+        get { Cell.self }
+        set {}
+    }
+
+    final class Cell: NSTextFieldCell {
+        override func fieldEditor(for controlView: NSView) -> NSTextView? { (controlView as? CaretField)?.editor }
+    }
+
+    override func textDidChange(_ notification: Notification) {
+        super.textDidChange(notification)
+        showCaret()
+    }
+
+    /// The editor keeps the scroll offset of the old width when the bar resizes the field (the two-line switch).
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        if let editor = currentEditor() as? NSTextView { editor.scrollRangeToVisible(editor.selectedRange()) }
+        showCaret()
+    }
+
+    /// AppKit scrolls only once the cursor has left the editor, which can leave it on the very edge.
+    private func showCaret() {
+        guard let editor = currentEditor() as? NSTextView, let layout = editor.layoutManager, let container = editor.textContainer else { return }
+        let glyphs = layout.glyphRange(forCharacterRange: editor.selectedRange(), actualCharacterRange: nil)
+        editor.scrollToVisible(layout.boundingRect(forGlyphRange: glyphs, in: container).insetBy(dx: -2, dy: 0))
     }
 }
 
