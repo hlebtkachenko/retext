@@ -2,6 +2,17 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+- Settings → General → Relaunch Retext: checks for updates, then quits and opens Retext again.
+
+### Changed
+- The bar's instruction field: past 40 characters it takes the whole first line and the actions and level move to a second line below it.
+
+### Fixed
+- Text typed into the bar's instruction field ran past its capsule, hiding the end of the text and the cursor.
+
 ## [1.5.0] - 2026-11-22
 
 ### Added

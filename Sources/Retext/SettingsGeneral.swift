@@ -12,6 +12,7 @@ struct GeneralPane: View {
     @State private var confirmReset = false
     @State private var pendingImport: RetextSettings?
     @State private var backupError: String?
+    @State private var relaunching = false
 
     var body: some View {
         Form {
@@ -58,6 +59,21 @@ struct GeneralPane: View {
                 }
             } header: {
                 SectionTitle("Advanced")
+            }
+            Section {
+                IconRow(symbol: "arrow.clockwise", tint: .gray, title: "Relaunch Retext",
+                        subtitle: "Checks for updates, then quits and opens Retext again.") {
+                    if relaunching { ProgressView().controlSize(.small) }
+                    Button("Relaunch") {
+                        relaunching = true
+                        Task {
+                            // The answer is remembered, so the relaunched Retext shows a found update in its menu.
+                            _ = await UpdateChecker.checkNow()
+                            if !AppRelaunch.start() { relaunching = false }
+                        }
+                    }
+                    .disabled(relaunching)
+                }
             }
             Section {
                 IconRow(symbol: "arrow.counterclockwise", tint: .red, title: "Reset All Settings") {
@@ -156,5 +172,30 @@ private struct PreviewSample: View {
             .frame(maxWidth: .infinity)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+    }
+}
+
+/// Quits Retext and opens it again once this process is gone (the single-instance lock is free then).
+@MainActor
+enum AppRelaunch {
+    /// Started at willTerminate, when quitting really happens (a sheet can defer it): a detached shell waits up to 10 s
+    /// for this process to exit, then opens the same app bundle. The pid and path are arguments, never part of the script.
+    /// false when Retext doesn't run from an app bundle (a `swift build` binary), which `open` would show in Finder.
+    static func start() -> Bool {
+        let bundle = Bundle.main.bundleURL
+        guard bundle.pathExtension == "app" else { return false }
+        let pid = String(getpid())
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            let shell = Process()
+            shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+            shell.arguments = ["-c", """
+                i=0
+                while /bin/kill -0 "$1" 2>/dev/null && [ "$i" -lt 100 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+                /bin/kill -0 "$1" 2>/dev/null || /usr/bin/open "$2"
+                """, "retext-relaunch", pid, bundle.path]
+            try? shell.run()
+        }
+        NSApp.terminate(nil)
+        return true
     }
 }

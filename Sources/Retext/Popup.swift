@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Combine
 import RetextCore
 import SwiftUI
 
@@ -23,6 +24,10 @@ final class PopupModel: ObservableObject {
     @Published var level = Level.medium
     @Published var above = false
     weak var field: NSTextField?
+
+    /// A longer instruction gets the bar's whole first line; the actions and level move to a second line below it.
+    static let wideAfter = 40
+    var isWide: Bool { instruction.count > Self.wideAfter }
 }
 
 /// AppKit text field: it takes first responder reliably inside the non-activating panel.
@@ -30,7 +35,7 @@ struct InstructionField: NSViewRepresentable {
     @ObservedObject var model: PopupModel
 
     func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+        let field = CaretField()
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -47,6 +52,13 @@ struct InstructionField: NSViewRepresentable {
         if field.stringValue != model.instruction { field.stringValue = model.instruction }
     }
 
+    /// The offered width, never the text's: NSTextField's intrinsic width grows with its text and would push the field
+    /// (and its cursor) past the capsule. A long instruction scrolls inside the field instead.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize? {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 0
+        return CGSize(width: width, height: nsView.intrinsicContentSize.height)
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
@@ -56,6 +68,15 @@ struct InstructionField: NSViewRepresentable {
             guard let field = note.object as? NSTextField else { return }
             MainActor.assumeIsolated { model.instruction = field.stringValue }
         }
+    }
+}
+
+/// The field editor keeps the scroll offset of the old width when the bar resizes the field (the two-line switch, a long
+/// paste); this scrolls the cursor back into view.
+final class CaretField: NSTextField {
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if let editor = currentEditor() as? NSTextView { editor.scrollRangeToVisible(editor.selectedRange()) }
     }
 }
 
@@ -79,7 +100,8 @@ struct PopupView: View {
                 case .preview(let segments): preview(segments)
                 }
             }
-            .glassEffect(.regular, in: isPreview ? AnyShape(RoundedRectangle(cornerRadius: 18)) : AnyShape(Capsule()))
+            .glassEffect(.regular, in: isPreview ? AnyShape(RoundedRectangle(cornerRadius: 18))
+                          : isTwoLine ? AnyShape(RoundedRectangle(cornerRadius: 16)) : AnyShape(Capsule()))
             .glassEffectID("pill", in: glass)
         }
         .font(.body)
@@ -91,6 +113,8 @@ struct PopupView: View {
     private var isPreview: Bool {
         if case .preview = model.phase { true } else { false }
     }
+
+    private var isTwoLine: Bool { model.phase == .menu && model.isWide }
 
     /// The result with added words highlighted and removed ones struck through; scrolls past `maxHeight`.
     private func preview(_ segments: [TextDiff.Segment]) -> some View {
@@ -150,32 +174,44 @@ struct PopupView: View {
         }
     }
 
+    /// One line; with a long instruction, the field takes the first line and the actions a second one, as wide as they
+    /// need. AnyLayout keeps the field the same view across the switch, so it keeps the keyboard and the cursor.
     private var menu: some View {
-        HStack(spacing: 4) {
+        let wide = model.isWide
+        let layout = wide ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+        return layout {
             InstructionField(model: model)
                 .padding(.horizontal, 8)
-                .frame(width: 104, height: 24)
+                .frame(width: wide ? nil : 104, height: 24)
+                // minWidth: with few or no actions, the two-line field is never narrower than the one-line one.
+                .frame(minWidth: wide ? 104 : nil, maxWidth: wide ? .infinity : nil)
                 .background(Capsule().fill(Color.primary.opacity(model.selected == nil ? 0.08 : 0.04)))
-            ForEach(Array(model.actions.enumerated()), id: \.element.id) { index, action in
-                let isSelected = model.selected == index
-                Button { pick(index) } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: action.symbol).imageScale(.small)
-                        Text(action.title)
-                    }
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .foregroundStyle(isSelected ? .white : .primary)
-                        .background(Capsule().fill(isSelected ? Color.accentColor : .clear))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                .onHover { if $0, model.instruction.isEmpty { model.selected = index } }
-            }
-            levelChip
+            HStack(spacing: 4) { actionButtons }
         }
         .padding(4)
+        // The ideal width: the actions line sets it and the wide field stretches to match.
+        .fixedSize()
+    }
+
+    @ViewBuilder private var actionButtons: some View {
+        ForEach(Array(model.actions.enumerated()), id: \.element.id) { index, action in
+            let isSelected = model.selected == index
+            Button { pick(index) } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: action.symbol).imageScale(.small)
+                    Text(action.title)
+                }
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .foregroundStyle(isSelected ? .white : .primary)
+                    .background(Capsule().fill(isSelected ? Color.accentColor : .clear))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .onHover { if $0, model.instruction.isEmpty { model.selected = index } }
+        }
+        levelChip
     }
 
     /// The run's level; Up/Down step it, a click cycles it. Sized for the widest title so the capsule never clips.
@@ -244,6 +280,8 @@ final class PopupController {
     private var pending: (text: String, selection: Selection)?
     /// Discards the preview when another app comes to the front.
     private var activation: NSObjectProtocol?
+    /// Refits the panel when a long instruction moves the actions to a second line.
+    private var layoutWatch: AnyCancellable?
     /// A selection read is in flight: another ⌥Space waits for it instead of starting a second read.
     private var isReading = false
 
@@ -284,6 +322,8 @@ final class PopupController {
     func demo(_ state: String) {
         model.actions = AppState.shared.settings.actions
         model.level = CommandLine.arguments.last.flatMap(Level.init(rawValue:)) ?? AppState.shared.settings.defaultLevel
+        // `--demo menu long`: an instruction long enough for the two-line bar.
+        if state == "menu", CommandLine.arguments.last == "long" { model.instruction = "Rewrite this as a short, friendly reply and keep the dates" }
         model.phase = switch state {
         case "working": .working("Translating to Czech…")
         case "done": .done
@@ -489,8 +529,10 @@ final class PopupController {
     private func show(near rect: CGRect?, key: Bool = true) {
         hideTask?.cancel()
         let panel = self.panel ?? makePanel()
-        anchor = rect
-        panel.setFrame(frame(near: rect, size: fittingSize()), display: true)
+        // Without a selection rect, the pointer now (in the same top-left coordinates), so a later fit() doesn't follow the mouse.
+        let mouse = NSEvent.mouseLocation, top = NSScreen.screens.first?.frame.maxY ?? 0
+        anchor = rect ?? CGRect(x: mouse.x, y: top - mouse.y - 16, width: 0, height: 32)
+        panel.setFrame(frame(near: anchor, size: fittingSize()), display: true)
         panel.alphaValue = 1
         // `--demo`: shown behind other windows without becoming key, so typing stays with the app in front.
         if AppWindows.isDemo { return panel.orderBack(nil) }
@@ -564,6 +606,8 @@ final class PopupController {
             }
         }))
         host.sizingOptions = [.intrinsicContentSize]
+        layoutWatch = model.$instruction.map { $0.count > PopupModel.wideAfter }.removeDuplicates()
+            .sink { [weak self] _ in self?.fit() }
         panel.contentView = host
         self.panel = panel
         return panel
