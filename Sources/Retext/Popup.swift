@@ -24,6 +24,8 @@ final class PopupModel: ObservableObject {
     @Published var level = Level.medium
     @Published var above = false
     weak var field: NSTextField?
+    /// The pointer's position when the bar opened or folded: a button that moves under a still pointer isn't highlighted.
+    var stillPointer: CGPoint?
 
     /// A longer instruction gets the bar's whole first line; the actions and level move to a second line below it.
     static let wideAfter = 40
@@ -133,10 +135,12 @@ struct PopupView: View {
             // 16 is a capsule at the bar's 32 pt height, so one shape grows smoothly into the two-line bar.
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: isPreview ? 18 : 16))
             .glassEffectID("pill", in: glass)
+            // Inside the container: aligned there, the glass stays on the selection's side while the panel is wider than
+            // it mid-animation (the container itself centres its content).
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.above ? .bottomLeading : .topLeading)
         }
         .font(.body)
         .padding(PopupController.margin)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.above ? .bottomLeading : .topLeading)
         .animation(.smooth(duration: 0.25), value: model.phase)
         // The field grows to the whole first line and the actions slide down to the second.
         .animation(.smooth(duration: 0.4), value: model.isWide)
@@ -233,6 +237,7 @@ struct PopupView: View {
     /// Only on the two-line field, like a search field's: empties it and keeps the cursor in it.
     private var clearButton: some View {
         Button {
+            model.stillPointer = NSEvent.mouseLocation
             model.instruction = ""
             if let field = model.field { field.window?.makeFirstResponder(field) }
         } label: {
@@ -243,7 +248,8 @@ struct PopupView: View {
         .padding(.trailing, 6)
         .help("Clear")
         .accessibilityLabel("Clear Instruction")
-        .transition(.opacity)
+        // Gone at once when the field folds, so it never floats where the field's end was.
+        .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(nil)))
     }
 
     @ViewBuilder private var actionButtons: some View {
@@ -262,7 +268,11 @@ struct PopupView: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
-            .onHover { if $0, model.instruction.isEmpty { model.selected = index } }
+            .onHover { inside in
+                guard inside, model.instruction.isEmpty, NSEvent.mouseLocation != model.stillPointer else { return }
+                model.stillPointer = nil
+                model.selected = index
+            }
         }
         levelChip
     }
@@ -368,6 +378,7 @@ final class PopupController {
             reset.disablesAnimations = true
             withTransaction(reset) {
                 model.selected = nil
+                model.stillPointer = NSEvent.mouseLocation
                 model.instruction = ""
                 model.level = AppState.shared.settings.defaultLevel
                 model.phase = action.map { _ in .working("Working…") } ?? .menu
@@ -380,9 +391,10 @@ final class PopupController {
     func demo(_ state: String) {
         model.actions = AppState.shared.settings.actions
         model.level = CommandLine.arguments.last.flatMap(Level.init(rawValue:)) ?? AppState.shared.settings.defaultLevel
-        // `--demo menu typing|long|expand`: an instruction being typed (wider than the field), one long enough for the
-        // two-line bar, or one that grows past 40 characters 2 s in, to show the switch.
+        // `--demo menu typing|long|expand|collapse`: an instruction being typed (wider than the field), one long enough for
+        // the two-line bar, one that grows past 40 characters 2 s in, or that and then cleared 3.5 s in, to show the switches.
         let typed = state == "menu" ? ["typing": "make it shorter and friendlier but kee", "expand": "make it shorter and friendlier but kee",
+                                       "collapse": "make it shorter and friendlier but kee",
                                        "long": "Rewrite this as a short, friendly reply and keep the dates"][CommandLine.arguments.last ?? ""] : nil
         if let typed { model.instruction = typed }
         model.phase = switch state {
@@ -402,7 +414,10 @@ final class PopupController {
             editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
             // After the panel's first layout pass, which would reset the scroll.
             DispatchQueue.main.async { editor.scrollRangeToVisible(editor.selectedRange()) }
-            if CommandLine.arguments.last == "expand" {
+            if CommandLine.arguments.last == "collapse" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [model] in model.instruction = "" }
+            }
+            if ["expand", "collapse"].contains(CommandLine.arguments.last) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { editor.insertText("p the dates please", replacementRange: editor.selectedRange()) }
             }
         }
