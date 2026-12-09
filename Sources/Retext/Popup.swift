@@ -211,11 +211,13 @@ struct PopupView: View {
         let layout = wide ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
         return layout {
             InstructionField(model: model)
-                .padding(.horizontal, 8)
+                .padding(.leading, 8)
+                .padding(.trailing, wide ? 26 : 8)
                 .frame(width: wide ? nil : 104, height: 24)
                 // minWidth: with few or no actions, the two-line field is never narrower than the one-line one.
                 .frame(minWidth: wide ? 104 : nil, maxWidth: wide ? .infinity : nil)
                 .background(Capsule().fill(Color.primary.opacity(model.selected == nil ? 0.08 : 0.04)))
+                .overlay(alignment: .trailing) { if wide { clearButton } }
             // A new row per layout: the old one goes at once (no animation) and the new one slides into its line, so the
             // field grows into empty space and the actions never cross it.
             HStack(spacing: 4) { actionButtons }
@@ -226,6 +228,22 @@ struct PopupView: View {
         .padding(4)
         // The ideal width: the actions line sets it and the wide field stretches to match.
         .fixedSize()
+    }
+
+    /// Only on the two-line field, like a search field's: empties it and keeps the cursor in it.
+    private var clearButton: some View {
+        Button {
+            model.instruction = ""
+            if let field = model.field { field.window?.makeFirstResponder(field) }
+        } label: {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .padding(.trailing, 6)
+        .help("Clear")
+        .accessibilityLabel("Clear Instruction")
+        .transition(.opacity)
     }
 
     @ViewBuilder private var actionButtons: some View {

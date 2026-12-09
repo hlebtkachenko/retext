@@ -8,7 +8,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Settings → General → Relaunch Retext: checks for updates, then quits and opens Retext again.
 
 ### Changed
-- The bar's instruction field: past 40 characters it grows, animated, to the whole first line and the actions and level move to a second line below it.
+- The bar's instruction field: past 40 characters it grows, animated, to the whole first line, with a clear button at its end, and the actions and level move to a second line below it.
 
 ### Fixed
 - Text typed into the bar's instruction field lost the end of its last letter and the cursor once it scrolled: the field now edits with its own TextKit 1 editor that keeps the cursor inside the field.
